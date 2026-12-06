@@ -1,8 +1,120 @@
-import { context, trace, type Context } from "@opentelemetry/api";
+import {
+  context,
+  trace,
+  type Context,
+  type Span,
+  type Tracer,
+} from "@opentelemetry/api";
 import { propagateAttributes, startObservation } from "@langfuse/tracing";
 import { openInferenceMiddleware } from "@arizeai/openinference-tanstack-ai";
 import type { ChatMiddleware, StreamChunk } from "@tanstack/ai";
-import { langfuseSpanProcessor } from "../instrumentation.js";
+import {
+  langfuseSpanProcessor,
+  OPENINFERENCE_TANSTACK_SCOPE,
+} from "../instrumentation.js";
+
+/**
+ * Langfuse-native usage attribute; takes precedence over the OpenInference
+ * `llm.token_count.*` the middleware sets. Keys match Langfuse's Claude price
+ * definitions (`input`, `input_cache_read`, `input_cache_creation`, `output`).
+ */
+const LANGFUSE_USAGE_DETAILS_ATTRIBUTE = "langfuse.observation.usage_details";
+
+export interface AnthropicUsageDetails {
+  /** Uncached input tokens (Anthropic `input_tokens`). */
+  input: number;
+  input_cache_read: number;
+  input_cache_creation: number;
+  output: number;
+}
+
+export interface AnthropicUsageCapture {
+  /** Pass to the Anthropic SDK client (`anthropicAzureFoundry({ fetch })`). */
+  fetch: typeof fetch;
+  /** Usage of the most recent completed Messages call, then cleared. */
+  take(): AnthropicUsageDetails | undefined;
+}
+
+/**
+ * Why: @tanstack/ai-anthropic only reports `input_tokens` / `output_tokens`,
+ * dropping `cache_read_input_tokens` / `cache_creation_input_tokens`. With
+ * prompt caching on, `input_tokens` is just the uncached remainder, so
+ * Langfuse would undercount input and misprice the call. This fetch wrapper
+ * reads the usage straight off Anthropic's SSE stream as the SDK consumes it
+ * (a pass-through transform, so it has seen `message_delta` before the
+ * adapter emits RUN_FINISHED). Create one per request; `undefined` when
+ * tracing is off.
+ */
+export function createAnthropicUsageCapture(): AnthropicUsageCapture | undefined {
+  if (!langfuseSpanProcessor) return undefined;
+
+  let latest: AnthropicUsageDetails | undefined;
+
+  const record = (usage: Record<string, unknown>) => {
+    const num = (key: string, fallback: number) =>
+      typeof usage[key] === "number" ? (usage[key] as number) : fallback;
+    latest = {
+      input: num("input_tokens", latest?.input ?? 0),
+      input_cache_read: num("cache_read_input_tokens", latest?.input_cache_read ?? 0),
+      input_cache_creation: num(
+        "cache_creation_input_tokens",
+        latest?.input_cache_creation ?? 0,
+      ),
+      output: num("output_tokens", latest?.output ?? 0),
+    };
+  };
+
+  const onEvent = (data: string) => {
+    let event: unknown;
+    try {
+      event = JSON.parse(data);
+    } catch {
+      return;
+    }
+    if (!isRecord(event)) return;
+    if (event.type === "message_start" && isRecord(event.message)) {
+      latest = undefined;
+      if (isRecord(event.message.usage)) record(event.message.usage);
+    } else if (event.type === "message_delta" && isRecord(event.usage)) {
+      // message_delta usage is cumulative; null fields keep message_start's.
+      record(event.usage);
+    }
+  };
+
+  const wrappedFetch: typeof fetch = async (input, init) => {
+    const response = await fetch(input, init);
+    const type = response.headers.get("content-type") ?? "";
+    if (!response.body || !type.includes("text/event-stream")) return response;
+
+    const decoder = new TextDecoder();
+    let buffered = "";
+    const tap = new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        controller.enqueue(chunk);
+        buffered += decoder.decode(chunk, { stream: true });
+        const lines = buffered.split("\n");
+        buffered = lines.pop() ?? "";
+        for (const line of lines) {
+          if (line.startsWith("data:")) onEvent(line.slice(5).trim());
+        }
+      },
+    });
+    return new Response(response.body.pipeThrough(tap), {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+  };
+
+  return {
+    fetch: wrappedFetch,
+    take() {
+      const value = latest;
+      latest = undefined;
+      return value;
+    },
+  };
+}
 
 /**
  * TanStack AI middleware that emits OpenInference `ai.chat` (agent) and
@@ -19,10 +131,27 @@ import { langfuseSpanProcessor } from "../instrumentation.js";
  * is orphaned in Langfuse) and leak the middleware's per-request state. We
  * synthesize the terminal `onFinish` when the run pauses for client tools.
  */
-export function chatTracingMiddleware(): ChatMiddleware[] {
+export function chatTracingMiddleware(
+  usage?: AnthropicUsageCapture,
+): ChatMiddleware[] {
   if (!langfuseSpanProcessor) return [];
 
-  const oi = openInferenceMiddleware();
+  // Hand OpenInference a tracer that remembers the current `ai.llm N` span,
+  // so we can attach Anthropic's cache token counts to it (see onChunk).
+  const baseTracer = trace.getTracer(OPENINFERENCE_TANSTACK_SCOPE);
+  let currentLLMSpan: Span | undefined;
+  const tracer: Tracer = {
+    startSpan(name, options, ctx) {
+      const span = baseTracer.startSpan(name, options, ctx);
+      if (name.startsWith("ai.llm")) currentLLMSpan = span;
+      return span;
+    },
+    startActiveSpan: baseTracer.startActiveSpan.bind(
+      baseTracer,
+    ) as Tracer["startActiveSpan"],
+  };
+
+  const oi = openInferenceMiddleware({ tracer });
   const startedAt = new Map<string, number>();
   const text = new Map<string, string>();
 
@@ -38,6 +167,16 @@ export function chatTracingMiddleware(): ChatMiddleware[] {
       onChunk(ctx, chunk) {
         if (chunk.type === "TEXT_MESSAGE_CONTENT") {
           text.set(ctx.requestId, (text.get(ctx.requestId) ?? "") + (chunk.delta ?? ""));
+        }
+        if (chunk.type === "RUN_FINISHED") {
+          // Must run before oi.onChunk, which ends the ai.llm span here.
+          const details = usage?.take();
+          if (details && currentLLMSpan) {
+            currentLLMSpan.setAttribute(
+              LANGFUSE_USAGE_DETAILS_ATTRIBUTE,
+              JSON.stringify(details),
+            );
+          }
         }
         return oi.onChunk?.(ctx, chunk);
       },

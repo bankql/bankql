@@ -50,6 +50,7 @@ The Functions v4 programming model registers handlers at module load via `app.ht
 - **Adapter**: `anthropicAzureFoundry()` reads `AZURE_FOUNDRY_ENDPOINT`, `AZURE_FOUNDRY_API_KEY`, `AZURE_FOUNDRY_MODEL` from env and returns a `createAnthropicChat(...)` adapter with the Foundry `baseURL` + `api-key` header.
 - **Tools**: `toolDefinition(queryDataToolSpec)` — the spec is imported from `@bankql/schema` so the browser-side `queryDataClient` in `apps/web` uses the same schema.
 - **System prompt**: `buildSystemPrompt()` composes operator instructions with `toLLMSystemPrompt(datasets)` from `@bankql/schema`.
+- **Prompt caching**: the system prompt is sent via `modelOptions.system` with `cache_control: { type: "ephemeral" }`, which caches the tools + system prefix (~10k tokens) across every step of the agent loop for 5 minutes. Keep that prefix byte-identical between requests: no timestamps, per-user data or nondeterministic ordering in the system prompt or tool specs, or every request misses the cache. `systemPrompts` is still passed with the same text so tracing records it.
 - **Streaming**: `toServerSentEventsStream(stream)` from `@tanstack/ai` produces an SSE `ReadableStream`, which Azure Functions v4 accepts as the response `body`.
 - **CORS**: wildcard in dev (`Host.CORS` in `local.settings.json` + response headers); in prod, same-origin via Front Door so CORS is a no-op.
 
@@ -71,6 +72,8 @@ handle-chat-request   span        input: new user message or posted-back tool re
 - **Names are an API**: `handle-chat-request` is what Langfuse evaluators/dashboards filter on — don't rename casually.
 - **Streaming context**: `chat()` is drained by the Functions host after the handler returns, so `traceChatRequest()` re-enters the trace context on every `next()` and ends the root span + `forceFlush()`es when the stream finishes (required on Flex Consumption, where instances can freeze after the response).
 - **Client-tool pause**: TanStack skips `onFinish` when a run stops for client tools; `chatTracingMiddleware()` wraps `openInferenceMiddleware()` to close `ai.chat` in that case. Keep this wrapper if you upgrade `@arizeai/openinference-tanstack-ai` unless upstream handles `toolPhase === "wait"`.
+- **Cache token usage**: `@tanstack/ai-anthropic` 0.8 reports only `input_tokens`/`output_tokens`, so with prompt caching Langfuse would undercount input. `createAnthropicUsageCapture()` passes a fetch wrapper to the Anthropic SDK that reads `cache_read_input_tokens` / `cache_creation_input_tokens` off the SSE stream, and `chatTracingMiddleware(usage)` writes them to the `ai.llm` span as `langfuse.observation.usage_details` (`input`, `input_cache_read`, `input_cache_creation`, `output` — Langfuse's Claude price keys). Drop this if the adapter starts reporting cache usage itself.
+- **Cost**: Langfuse prices by model name, and `llm.model_name` is the Foundry deployment (`claude-sonnet-4-6-1`), so the Langfuse project needs a custom model definition matching it (match pattern `(?i)^claude-sonnet-4-6-\d+$`, Sonnet 4.6 prices incl. cache read/creation). Update it if the deployment changes model.
 - **Version pins**: `@langfuse/otel` peers on `@opentelemetry/exporter-trace-otlp-http >=0.202 <0.300` — don't bump that past 0.2xx until Langfuse widens the range.
 
 ## Environment
