@@ -3,7 +3,12 @@ import {
   type AnthropicChatModel,
 } from "@tanstack/ai-anthropic";
 
-export function anthropicAzureFoundry() {
+export interface AnthropicAzureFoundryOptions {
+  /** Custom fetch for the Anthropic SDK (used to observe cache usage for tracing). */
+  fetch?: typeof fetch;
+}
+
+export function anthropicAzureFoundry(options: AnthropicAzureFoundryOptions = {}) {
   const endpoint = process.env.AZURE_FOUNDRY_ENDPOINT;
   const apiKey = process.env.AZURE_FOUNDRY_API_KEY;
   const model = process.env.AZURE_FOUNDRY_MODEL as
@@ -28,5 +33,6 @@ export function anthropicAzureFoundry() {
     baseURL: endpoint,
     defaultHeaders: { "api-key": apiKey },
     defaultQuery: { "api-version": apiVersion },
+    ...(options.fetch ? { fetch: options.fetch } : {}),
   });
 }

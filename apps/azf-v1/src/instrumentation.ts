@@ -12,7 +12,7 @@
 import { LangfuseSpanProcessor, isDefaultExportSpan } from "@langfuse/otel";
 import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
 
-const OPENINFERENCE_TANSTACK_SCOPE = "@arizeai/openinference-tanstack-ai";
+export const OPENINFERENCE_TANSTACK_SCOPE = "@arizeai/openinference-tanstack-ai";
 
 function createLangfuseSpanProcessor(): LangfuseSpanProcessor | undefined {
   if (!process.env.LANGFUSE_PUBLIC_KEY || !process.env.LANGFUSE_SECRET_KEY) {
