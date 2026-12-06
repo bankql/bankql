@@ -16,7 +16,7 @@ The LLM never touches the data. It writes SQL; the browser runs it; the result s
 ## Key Exports
 
 - `api/queryDataTool.ts` — `queryDataClient`: calls `toolDefinition(queryDataToolSpec).client(...)` to bind the shared spec to `runQuery()`.
-- `hooks/useAgent.tsx` — `useAgent()` returns the `useChat` result, wired to `VITE_CHAT_URL`.
+- `hooks/useAgent.tsx` — `useAgent()` returns the `useChat` result, wired to `VITE_CHAT_URL`. Passes a stable `id` (persisted in localStorage next to the history) that the server receives as `data.conversationId` and uses as the Langfuse session id; it also sends the `x-visitor-id` header used as the Langfuse user id.
 - `ui/ChatPanel.tsx` — right-side panel component, consumed by `domains/layout/ui/Layout.tsx`.
 
 ## Boundaries

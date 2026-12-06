@@ -10,6 +10,10 @@
     },
     "foundryModel": { "value": "claude-sonnet-4-6-1" },
     "foundryApiVersion": { "value": "2023-06-01" },
-    "foundryApiKey": { "value": "<fill-me-in-or-use-KeyVault-reference>" }
+    "foundryApiKey": { "value": "<fill-me-in-or-use-KeyVault-reference>" },
+    "langfuseBaseUrl": { "value": "https://cloud.langfuse.com" },
+    "langfusePublicKey": { "value": "pk-lf-..." },
+    "langfuseSecretKey": { "value": "<fill-me-in-or-use-KeyVault-reference>" },
+    "langfuseTracingEnvironment": { "value": "production" }
   }
 }

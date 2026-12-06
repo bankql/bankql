@@ -20,6 +20,25 @@ const CHAT_URL =
 const HISTORY_VERSION = "v1";
 const historyKey = (visitorId: string) =>
   `bankql:chat:${HISTORY_VERSION}:${visitorId}`;
+const CONVERSATION_ID_KEY = `bankql:chat:${HISTORY_VERSION}:conversation-id`;
+
+/**
+ * Stable id for the persisted conversation. `useChat` sends it to the server
+ * as `data.conversationId`, which becomes the Langfuse session id — so it
+ * must survive reloads just like the history does (useChat's default id is
+ * regenerated on every page load).
+ */
+function getConversationId(): string {
+  try {
+    const existing = localStorage.getItem(CONVERSATION_ID_KEY);
+    if (existing) return existing;
+    const id = `chat-${crypto.randomUUID()}`;
+    localStorage.setItem(CONVERSATION_ID_KEY, id);
+    return id;
+  } catch {
+    return `chat-${crypto.randomUUID()}`;
+  }
+}
 
 const connection = fetchServerSentEvents(CHAT_URL, async () => {
   try {
@@ -34,7 +53,8 @@ type AgentState = ReturnType<typeof useChat<typeof tools>>;
 const AgentContext = createContext<AgentState | null>(null);
 
 export function AgentProvider({ children }: { children: ReactNode }) {
-  const chat = useChat({ connection, tools });
+  const [conversationId] = useState(getConversationId);
+  const chat = useChat({ id: conversationId, connection, tools });
   const [visitorId, setVisitorId] = useState<string | null>(null);
   const [hydrated, setHydrated] = useState(false);
 

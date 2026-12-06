@@ -23,13 +23,15 @@ npm run dev        # build once, start azurite + func host on port 7072
 
 ```
 src/
-  index.ts                     # entry — imports each function file so app.http() registers it
+  index.ts                     # entry — imports instrumentation first, then each function file so app.http() registers it
+  instrumentation.ts           # OpenTelemetry + LangfuseSpanProcessor bootstrap (no-op without Langfuse keys)
   functions/
     hello.ts                   # GET /api/hello — smoke test
     chat.ts                    # POST /api/chat — SSE stream of @tanstack/ai chat()
   lib/
     anthropicAzureFoundry.ts   # adapter — wraps createAnthropicChat for Azure AI Foundry routing
     systemPrompt.ts            # buildSystemPrompt() — operator prompt + toLLMSystemPrompt(datasets)
+    chatTracing.ts             # traceChatRequest() + chatTracingMiddleware() — Langfuse tracing for /api/chat
 host.json                      # Functions runtime config
 local.settings.json            # local env vars — gitignored (see local.settings.example.json)
 ```
@@ -53,6 +55,24 @@ The Functions v4 programming model registers handlers at module load via `app.ht
 
 The LLM never executes SQL server-side. It emits `query_data` tool calls, which stream back to the browser; the browser runs them against DuckDB-WASM and posts results back into the agent loop.
 
+## LLM tracing (Langfuse)
+
+Every `POST /api/chat` is traced to Langfuse via OpenTelemetry when `LANGFUSE_PUBLIC_KEY` + `LANGFUSE_SECRET_KEY` are set; without them nothing is registered and the handler runs untraced.
+
+One trace per request (= one step of the agent loop, since tools run in the browser), grouped into a Langfuse **session** per conversation:
+
+```
+handle-chat-request   span        input: new user message or posted-back tool results; output: assistant text + tool calls
+  └ ai.chat           agent       OpenInference TanStack middleware
+      └ ai.llm 1      generation  model, full prompt, tool defs, token usage
+```
+
+- **Attributes**: `sessionId` = `data.conversationId` (stable id from `useChat({ id })` in `apps/web`), `userId` = `x-visitor-id` header (anonymous FingerprintJS id), metadata `azureInvocationId` + `modelDeployment`, environment from `LANGFUSE_TRACING_ENVIRONMENT`.
+- **Names are an API**: `handle-chat-request` is what Langfuse evaluators/dashboards filter on — don't rename casually.
+- **Streaming context**: `chat()` is drained by the Functions host after the handler returns, so `traceChatRequest()` re-enters the trace context on every `next()` and ends the root span + `forceFlush()`es when the stream finishes (required on Flex Consumption, where instances can freeze after the response).
+- **Client-tool pause**: TanStack skips `onFinish` when a run stops for client tools; `chatTracingMiddleware()` wraps `openInferenceMiddleware()` to close `ai.chat` in that case. Keep this wrapper if you upgrade `@arizeai/openinference-tanstack-ai` unless upstream handles `toolPhase === "wait"`.
+- **Version pins**: `@langfuse/otel` peers on `@opentelemetry/exporter-trace-otlp-http >=0.202 <0.300` — don't bump that past 0.2xx until Langfuse widens the range.
+
 ## Environment
 
 Required in `local.settings.json` `Values`:
@@ -61,6 +81,8 @@ Required in `local.settings.json` `Values`:
 - `AZURE_FOUNDRY_API_KEY` — Foundry API key
 - `AZURE_FOUNDRY_MODEL` — Azure **deployment** name (e.g. `claude-sonnet-4-6-1`), not the Anthropic model ID. Foundry routes by deployment, not by canonical model name. `@tanstack/ai-anthropic` types will reject this; cast to `AnthropicChatModel` at the boundary.
 - `AZURE_FOUNDRY_API_VERSION` — required query param on every Foundry call (current value `2023-06-01`). Injected via the Anthropic SDK's `defaultQuery`. Bump if Foundry ships a new version.
+
+Optional (tracing; see above): `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL` (EU `https://cloud.langfuse.com`, US `https://us.cloud.langfuse.com`), `LANGFUSE_TRACING_ENVIRONMENT` (`development` locally, `production` via Bicep). Set `LANGFUSE_LOG_LEVEL=DEBUG` to debug export.
 
 See `local.settings.example.json` for the shape. Missing vars cause `chatHandler` to throw on first request (500).
 
@@ -77,3 +99,6 @@ See `local.settings.example.json` for the shape. Missing vars cause `chatHandler
 | `@tanstack/ai` | Chat orchestration + tool calling + SSE serialization |
 | `@tanstack/ai-anthropic` | Anthropic adapter (pointed at Azure Foundry via `baseURL`) |
 | `@bankql/schema` | Dataset defs, LLM prompt builders, shared tool specs |
+| `@langfuse/otel` / `@langfuse/tracing` | Langfuse span processor + root observation / attribute propagation |
+| `@arizeai/openinference-tanstack-ai` | TanStack AI middleware emitting agent/LLM spans |
+| `@opentelemetry/sdk-trace-node` | Tracer provider + AsyncLocalStorage context manager |
