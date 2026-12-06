@@ -7,7 +7,11 @@
     "AZURE_FOUNDRY_ENDPOINT": "https://<resource>.openai.azure.com/anthropic",
     "AZURE_FOUNDRY_API_KEY": "",
     "AZURE_FOUNDRY_MODEL": "<azure-deployment-name>",
-    "AZURE_FOUNDRY_API_VERSION": "2023-06-01"
+    "AZURE_FOUNDRY_API_VERSION": "2023-06-01",
+    "LANGFUSE_PUBLIC_KEY": "",
+    "LANGFUSE_SECRET_KEY": "",
+    "LANGFUSE_BASE_URL": "https://cloud.langfuse.com",
+    "LANGFUSE_TRACING_ENVIRONMENT": "development"
   },
   "Host": {
     "LocalHttpPort": 7072,

@@ -31,6 +31,19 @@ param foundryApiVersion string = '2023-06-01'
 @description('Foundry API key.')
 param foundryApiKey string
 
+@description('Langfuse base URL (EU: https://cloud.langfuse.com, US: https://us.cloud.langfuse.com, or self-hosted).')
+param langfuseBaseUrl string = 'https://cloud.langfuse.com'
+
+@description('Langfuse project public key. Leave empty to disable LLM tracing.')
+param langfusePublicKey string = ''
+
+@secure()
+@description('Langfuse project secret key. Leave empty to disable LLM tracing.')
+param langfuseSecretKey string = ''
+
+@description('Langfuse environment tag for traces from this deployment.')
+param langfuseTracingEnvironment string = 'production'
+
 var uniqueSuffix = toLower(uniqueString(resourceGroup().id))
 var storageName = 'st${baseName}${uniqueSuffix}'
 var logAnalyticsName = '${baseName}-law'
@@ -155,6 +168,22 @@ resource functionApp 'Microsoft.Web/sites@2023-12-01' = {
         {
           name: 'AZURE_FOUNDRY_API_VERSION'
           value: foundryApiVersion
+        }
+        {
+          name: 'LANGFUSE_BASE_URL'
+          value: langfuseBaseUrl
+        }
+        {
+          name: 'LANGFUSE_PUBLIC_KEY'
+          value: langfusePublicKey
+        }
+        {
+          name: 'LANGFUSE_SECRET_KEY'
+          value: langfuseSecretKey
+        }
+        {
+          name: 'LANGFUSE_TRACING_ENVIRONMENT'
+          value: langfuseTracingEnvironment
         }
       ]
     }
